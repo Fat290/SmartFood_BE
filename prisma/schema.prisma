@@ -1,0 +1,219 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// 1. NGƯỜI DÙNG & XÁC THỰC
+// ==========================================
+
+model User {
+  id              String         @id @default(uuid()) @db.Uuid
+  email           String         @unique @db.VarChar(255)
+  password        String         @db.VarChar(255)
+  fullName        String         @map("full_name") @db.VarChar(150)
+  avatarUrl       String?        @map("avatar_url") @db.VarChar(500)
+  isEmailVerified Boolean        @default(false) @map("is_email_verified")
+
+  // Shared fridge: user có thể thuộc 1 nhóm gia đình
+  familyId        String?        @map("family_id") @db.Uuid
+  family          Family?        @relation("FamilyMembers", fields: [familyId], references: [id])
+  ownedFamily     Family?        @relation("FamilyOwner")
+
+  refreshTokens   RefreshToken[]
+  fridgeItems     FridgeItem[]
+  receipts        Receipt[]
+  notifications   Notification[]
+
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  /// Lưu hash của token, không lưu token thô
+  tokenHash String    @unique @map("token_hash") @db.VarChar(255)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz()
+  /// != null: đã bị thu hồi (logout / rotate / đổi mật khẩu)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz()
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@map("refresh_tokens")
+}
+
+
+// ==========================================
+// 2. GIA ĐÌNH (SHARED FRIDGE)
+// ==========================================
+
+model Family {
+  id          String       @id @default(uuid()) @db.Uuid
+  /// VD: "Tủ lạnh nhà Trọ", "Gia đình nhỏ"
+  name        String       @db.VarChar(100)
+
+  ownerId     String       @unique @map("owner_id") @db.Uuid
+  owner       User         @relation("FamilyOwner", fields: [ownerId], references: [id])
+  members     User[]       @relation("FamilyMembers")
+
+  fridgeItems FridgeItem[]
+
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@map("families")
+}
+
+// ==========================================
+// 3. DANH MỤC THỰC PHẨM (METADATA)
+// ==========================================
+
+model Category {
+  id                      String          @id @default(uuid()) @db.Uuid
+  /// VD: "Thịt cá", "Rau củ", "Đồ khô"
+  name                    String          @unique @db.VarChar(100)
+  /// Icon mặc định — FE dùng khi FridgeItem.imageUrl = null
+  iconUrl                 String?         @map("icon_url") @db.VarChar(500)
+  /// Số ngày hạn sử dụng mặc định — tự điền khi scan hóa đơn
+  defaultShelfLifeDays    Int?            @map("default_shelf_life_days")
+  /// Vị trí lưu trữ gợi ý — tự điền khi scan hóa đơn
+  defaultStorageLocation  StorageLocation @default(REFRIGERATOR) @map("default_storage_location")
+
+  items                   FridgeItem[]
+
+  @@map("categories")
+}
+
+// ==========================================
+// 4. THỰC PHẨM TRONG TỦ (CORE)
+// ==========================================
+
+model FridgeItem {
+  id        String     @id @default(uuid()) @db.Uuid
+  /// VD: "Thịt ba chỉ", "Sữa tươi TH"
+  name      String     @db.VarChar(200)
+  quantity  Float
+  /// VD: "kg", "hộp", "bó"
+  unit      String     @db.VarChar(50)
+  /// Ảnh thực tế user tự chụp — null thì FE dùng Category.iconUrl
+  imageUrl  String?    @map("image_url") @db.VarChar(500)
+
+  /// Ngày thực tế cho vào tủ — user có thể nhập quá khứ (VD: mua 2 ngày trước)
+  enteredAt DateTime   @default(now()) @map("entered_at") @db.Timestamptz()
+  expiresAt DateTime   @map("expires_at") @db.Timestamptz()
+
+  /// Chỉ lưu trạng thái thủ công: ACTIVE / CONSUMED / TRASHED
+  /// FRESH / EXPIRING_SOON / EXPIRED được tính động từ expiresAt ở tầng service
+  status    ItemStatus @default(ACTIVE)
+
+  /// Vị trí lưu trữ — gợi ý tự động từ category, user có thể sửa
+  storageLocation StorageLocation @default(REFRIGERATOR) @map("storage_location")
+
+  categoryId String?   @map("category_id") @db.Uuid
+  category   Category? @relation(fields: [categoryId], references: [id])
+
+  /// Đồ của ai
+  userId    String     @map("user_id") @db.Uuid
+  user      User       @relation(fields: [userId], references: [id])
+
+  /// null = tủ cá nhân, có giá trị = tủ chung của gia đình
+  familyId  String?    @map("family_id") @db.Uuid
+  family    Family?    @relation(fields: [familyId], references: [id])
+
+  /// null = nhập tay, có giá trị = quét từ hóa đơn
+  receiptId String?    @map("receipt_id") @db.Uuid
+  receipt   Receipt?   @relation(fields: [receiptId], references: [id])
+
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@index([status])
+  @@map("fridge_items")
+}
+
+enum ItemStatus {
+  ACTIVE   // Còn trong tủ (FRESH/EXPIRING_SOON/EXPIRED → tính từ expiresAt)
+  CONSUMED // Đã dùng hết (thống kê & gợi ý mua lại)
+  TRASHED  // Bị hỏng/vứt (thống kê lãng phí)
+}
+
+enum StorageLocation {
+  REFRIGERATOR // Ngăn mát — sữa, rau củ, thịt tươi trong ngày
+  FREEZER      // Ngăn đông — thịt cá đông lạnh, kem
+  PANTRY       // Tủ khô — gia vị, đồ khô, đồ hộp
+  COUNTER      // Để ngoài — trái cây chín, bánh mì
+}
+
+// ==========================================
+// 5. HÓA ĐƠN & OCR
+// ==========================================
+
+model Receipt {
+  id         String     @id @default(uuid()) @db.Uuid
+  /// Link ảnh hóa đơn trên S3 / Cloudinary
+  imageUrl   String     @map("image_url") @db.VarChar(500)
+  /// Raw text từ Google Vision / AWS Textract
+  ocrRawText String?    @map("ocr_raw_text") @db.Text
+  status     ScanStatus @default(PROCESSING)
+
+  /// Các FridgeItem được tạo tự động từ hóa đơn này
+  items      FridgeItem[]
+
+  userId     String     @map("user_id") @db.Uuid
+  user       User       @relation(fields: [userId], references: [id])
+
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([userId])
+  @@map("receipts")
+}
+
+enum ScanStatus {
+  PROCESSING // Queue Worker đang xử lý bóc tách text
+  COMPLETED  // Bóc tách và thêm đồ vào tủ thành công
+  FAILED     // Ảnh mờ/rách, OCR thất bại
+}
+
+// ==========================================
+// 6. THÔNG BÁO
+// ==========================================
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  title     String           @db.VarChar(255)
+  body      String           @db.Text
+  isRead    Boolean          @default(false) @map("is_read")
+  type      NotificationType
+  /// Dữ liệu đính kèm tuỳ loại thông báo, VD: { "fridgeItemId": "...", "daysLeft": 2 }
+  metadata  Json?
+
+  userId    String           @map("user_id") @db.Uuid
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@index([userId])
+  @@index([isRead])
+  @@map("notifications")
+}
+
+enum NotificationType {
+  EXPIRY_ALERT      // Đồ sắp hết hạn
+  RECIPE_SUGGESTION // Gợi ý nấu ăn từ đồ trong tủ
+  FAMILY_INVITE     // Mời vào nhóm gia đình
+  SYSTEM            // Thông báo hệ thống
+}
